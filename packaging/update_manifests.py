@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Writes the Homebrew formula and the Scoop manifest for a release.
 
-    python3 packaging/update_manifests.py VERSION DIST_DIR
+    python3 packaging/update_manifests.py VERSION DIST_DIR FORMULA_FILE SCOOP_FILE
 
 VERSION is like 0.1.0. DIST_DIR holds the release archives' .sha256 files, as
-the release workflow makes them. Writes Formula/tui-clock.rb and
-bucket/tui-clock.json, which is where `brew tap` and `scoop bucket add` look
-when pointed at this repo.
+the release workflow makes them. The release workflow writes the formula into
+the HideshBalaji/homebrew-tap repo (Formula/tui-clock.rb) and the Scoop
+manifest into this repo (bucket/tui-clock.json), where `scoop bucket add`
+looks.
 """
 
 import json
@@ -15,7 +16,6 @@ import sys
 from pathlib import Path
 
 REPO = os.environ.get("GITHUB_REPOSITORY", "HideshBalaji/tui-clock")
-ROOT = Path(__file__).resolve().parent.parent
 DESCRIPTION = "Customizable terminal clock that can sit in the corner of every terminal"
 HOMEPAGE = f"https://github.com/{REPO}"
 NOTES = "Run `tui-clock install` to show the clock in every new terminal."
@@ -112,18 +112,20 @@ def scoop_manifest(sums: dict[str, str], version: str) -> str:
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 5:
         sys.exit(__doc__)
     version, dist = sys.argv[1].removeprefix("v"), Path(sys.argv[2])
+    formula_file, scoop_file = Path(sys.argv[3]), Path(sys.argv[4])
     sums = read_checksums(dist)
+    # Build both before writing either, so a missing build changes nothing.
     outputs = {
-        ROOT / "Formula" / "tui-clock.rb": formula(sums, version),
-        ROOT / "bucket" / "tui-clock.json": scoop_manifest(sums, version),
+        formula_file: formula(sums, version),
+        scoop_file: scoop_manifest(sums, version),
     }
     for path, text in outputs.items():
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, newline="\n")
-        print(f"wrote {path.relative_to(ROOT)}")
+        print(f"wrote {path}")
 
 
 if __name__ == "__main__":

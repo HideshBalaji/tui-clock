@@ -11,7 +11,7 @@ readme = "README.md"
 keywords = ["clock", "tui", "terminal", "ratatui", "cli"]
 categories = ["command-line-utilities"]
 # Keep the published crate to what's needed to build it.
-exclude = [".github/", "Formula/", "bucket/", "packaging/"]
+exclude = [".github/", "bucket/", "packaging/"]
 
 [profile.release]
 strip = true
