@@ -2,6 +2,20 @@
 name = "tui-clock"
 version = "0.1.0"
 edition = "2024"
+# `if let ... && ...` chains need 1.88.
+rust-version = "1.88"
+description = "A customizable terminal clock that can sit in the corner of every terminal"
+license = "MIT"
+repository = "https://github.com/HideshBalaji/tui-clock"
+readme = "README.md"
+keywords = ["clock", "tui", "terminal", "ratatui", "cli"]
+categories = ["command-line-utilities"]
+# Keep the published crate to what's needed to build it.
+exclude = [".github/", "Formula/", "bucket/", "packaging/"]
+
+[profile.release]
+strip = true
+lto = "thin"
 
 [dependencies]
 chrono = "0.4.45"

@@ -196,21 +196,23 @@ pub fn install(
         .into());
     }
     let current_dir = current_exe.parent().unwrap_or(Path::new(""));
-    let exe = if on_path(current_dir) {
-        // Already somewhere you can run it from, such as ~/.cargo/bin.
-        current_exe.to_path_buf()
+    let (program, add_to_path) = if on_path(current_dir)
+        || package_manager(current_exe, places.cargo_bin.as_deref()).is_some()
+    {
+        // A package manager (or you) put it on PATH. Run it by name, since
+        // its real location can change with every upgrade.
+        (Program::OnPath, None)
     } else {
         let dest = places.install_dir.join(exe_name());
         place_program(current_exe, &dest)?;
         println!("Installed the program to {}", dest.display());
-        dest
+        let dir = places.install_dir.as_path();
+        (Program::At(dest.clone()), (!on_path(dir)).then_some(dir))
     };
-    let exe_dir = exe.parent().unwrap_or(Path::new(""));
-    let add_to_path = (!on_path(exe_dir)).then_some(exe_dir);
 
     for file in &places.startup {
         let text = fs::read_to_string(&file.path).unwrap_or_default();
-        let new = with_block(&text, &block(file.kind, &exe, add_to_path));
+        let new = with_block(&text, &block(file.kind, &program, add_to_path));
         if let Some(dir) = file.path.parent() {
             fs::create_dir_all(dir)?;
         }
@@ -218,6 +220,30 @@ pub fn install(
         println!("Added the clock to {}", file.path.display());
     }
     Ok(())
+}
+
+/// How the startup block finds the program.
+#[derive(Debug, Clone, PartialEq)]
+enum Program {
+    /// By name, through PATH.
+    OnPath,
+    /// At this exact path.
+    At(PathBuf),
+}
+
+/// The command that removes the program, if a package manager installed it.
+fn package_manager(exe: &Path, cargo_bin: Option<&Path>) -> Option<&'static str> {
+    let path = exe.to_string_lossy().to_lowercase().replace('\\', "/");
+    let dir = exe.parent().unwrap_or(Path::new(""));
+    if path.contains("/cellar/") || path.contains("/homebrew/") || path.contains("/linuxbrew/") {
+        Some("brew uninstall tui-clock")
+    } else if path.contains("/scoop/apps/") {
+        Some("scoop uninstall tui-clock")
+    } else if path.contains("/.cargo/bin/") || cargo_bin.is_some_and(|bin| same_dir(bin, dir)) {
+        Some("cargo uninstall tui-clock")
+    } else {
+        None
+    }
 }
 
 /// Copies the program into place. Works even while an older copy is running:
@@ -254,57 +280,100 @@ fn ps_quote(s: &str) -> String {
 }
 
 /// The lines added to a startup file. They start the clock only in an
-/// interactive terminal, never in scripts, and never inside itself.
-fn block(kind: Kind, exe: &Path, add_to_path: Option<&Path>) -> String {
-    let exe = exe.to_string_lossy();
+/// interactive terminal, never in scripts, and never inside itself. They also
+/// check the program is still there, so a block left behind after a package
+/// manager removed tui-clock does nothing instead of printing an error.
+fn block(kind: Kind, program: &Program, add_to_path: Option<&Path>) -> String {
+    let path_string = |dir: &Path| dir.to_string_lossy().to_string();
     let mut lines = vec![BEGIN.to_string(), NOTE.to_string()];
     match kind {
         Kind::Posix => {
             if let Some(dir) = add_to_path {
-                let dir = sh_quote(&dir.to_string_lossy());
-                lines.push(format!("export PATH={dir}:\"$PATH\""));
+                lines.push(format!(
+                    "export PATH={}:\"$PATH\"",
+                    sh_quote(&path_string(dir))
+                ));
             }
-            lines.push(format!(
-                "case $- in *i*)\n  \
-                   if [ -z \"$TUI_CLOCK_SHELL\" ] && [ -t 0 ] && [ -t 1 ]; then\n    \
-                     {} shell && exit\n  \
-                   fi ;;\n\
-                 esac",
-                sh_quote(&exe)
-            ));
+            let (exists, run) = match program {
+                Program::OnPath => (
+                    "command -v tui-clock >/dev/null 2>&1".to_string(),
+                    "tui-clock".to_string(),
+                ),
+                Program::At(exe) => {
+                    let exe = sh_quote(&path_string(exe));
+                    (format!("[ -x {exe} ]"), exe)
+                }
+            };
+            lines.extend([
+                "case $- in *i*)".to_string(),
+                format!(
+                    "  if [ -z \"$TUI_CLOCK_SHELL\" ] && [ -t 0 ] && [ -t 1 ] && {exists}; then"
+                ),
+                format!("    {run} shell && exit"),
+                "  fi ;;".to_string(),
+                "esac".to_string(),
+            ]);
         }
         Kind::Fish => {
             if let Some(dir) = add_to_path {
                 lines.push(format!(
                     "set -gx PATH {} $PATH",
-                    fish_quote(&dir.to_string_lossy())
+                    fish_quote(&path_string(dir))
                 ));
             }
-            lines.push(format!(
-                "if status is-interactive; and not set -q TUI_CLOCK_SHELL; and test -t 0; and test -t 1\n    \
-                   {} shell; and exit\n\
-                 end",
-                fish_quote(&exe)
-            ));
+            let (exists, run) = match program {
+                Program::OnPath => ("command -q tui-clock".to_string(), "tui-clock".to_string()),
+                Program::At(exe) => {
+                    let exe = fish_quote(&path_string(exe));
+                    (format!("test -x {exe}"), exe)
+                }
+            };
+            lines.extend([
+                format!(
+                    "if status is-interactive; and not set -q TUI_CLOCK_SHELL; \
+                     and test -t 0; and test -t 1; and {exists}"
+                ),
+                format!("    {run} shell; and exit"),
+                "end".to_string(),
+            ]);
         }
         Kind::PowerShell => {
             if let Some(dir) = add_to_path {
-                let dir = ps_quote(&format!("{};", dir.to_string_lossy()));
+                let dir = ps_quote(&format!("{};", path_string(dir)));
                 lines.push(format!("$env:Path = {dir} + $env:Path"));
             }
-            lines.push(format!(
-                "if (-not $env:TUI_CLOCK_SHELL -and $Host.Name -eq 'ConsoleHost' -and\n    \
-                   -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and\n    \
-                   -not ([Environment]::GetCommandLineArgs() -match '^[-/](c|command|f|file|e|ec|encodedcommand|noni|noninteractive)$')) {{\n    \
-                   & {} shell\n    \
-                   if ($LASTEXITCODE -eq 0) {{ exit }}\n\
-                 }}",
-                ps_quote(&exe)
-            ));
+            let (exists, run) = match program {
+                Program::OnPath => (
+                    "(Get-Command tui-clock -CommandType Application -ErrorAction SilentlyContinue)"
+                        .to_string(),
+                    "tui-clock".to_string(),
+                ),
+                Program::At(exe) => {
+                    let exe = ps_quote(&path_string(exe));
+                    (format!("(Test-Path -LiteralPath {exe})"), exe)
+                }
+            };
+            // Skip `powershell -Command ...`, `-File ...` and friends: those are scripts.
+            let script_flags = "'^[-/](c|command|f|file|e|ec|encodedcommand|noni|noninteractive)$'";
+            lines.extend([
+                "if (-not $env:TUI_CLOCK_SHELL -and $Host.Name -eq 'ConsoleHost' -and".to_string(),
+                "    -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and"
+                    .to_string(),
+                format!(
+                    "    -not ([Environment]::GetCommandLineArgs() -match {script_flags}) -and"
+                ),
+                format!("    {exists}) {{"),
+                format!("    & {run} shell"),
+                "    if ($LASTEXITCODE -eq 0) { exit }".to_string(),
+                "}".to_string(),
+            ]);
         }
     }
     lines.push(END.to_string());
-    lines.join("\n")
+    lines.join(
+        "
+",
+    )
 }
 
 /// Finds our block: the byte range from its first line through its last
@@ -391,14 +460,9 @@ pub fn uninstall(
     if ours.exists() {
         remove_program(&ours)?;
     }
-    let current_dir = current_exe.parent().unwrap_or(Path::new(""));
     if current_exe != ours {
-        if places
-            .cargo_bin
-            .as_deref()
-            .is_some_and(|bin| same_dir(bin, current_dir))
-        {
-            println!("To remove the program itself, run: cargo uninstall tui-clock");
+        if let Some(command) = package_manager(current_exe, places.cargo_bin.as_deref()) {
+            println!("To remove the program itself, run: {command}");
         } else if !ours.exists() {
             println!(
                 "The program you ran is still at {}. Delete it whenever you like.",
@@ -498,19 +562,55 @@ mod tests {
 
     #[test]
     fn blocks_quote_paths_with_spaces_and_quotes() {
-        let exe = Path::new("/home/o'neil/my bin/tui-clock");
-        let posix = block(Kind::Posix, exe, Some(Path::new("/home/o'neil/my bin")));
+        let exe = Program::At("/home/o'neil/my bin/tui-clock".into());
+        let posix = block(Kind::Posix, &exe, Some(Path::new("/home/o'neil/my bin")));
         assert!(posix.contains(r"'/home/o'\''neil/my bin/tui-clock' shell && exit"));
+        assert!(posix.contains(r"[ -x '/home/o'\''neil/my bin/tui-clock' ]"));
         assert!(posix.contains(r#"export PATH='/home/o'\''neil/my bin':"$PATH""#));
-        let ps = block(
-            Kind::PowerShell,
-            Path::new(r"C:\Users\O'Neil\tui-clock.exe"),
-            None,
-        );
+        let ps_exe = Program::At(r"C:\Users\O'Neil\tui-clock.exe".into());
+        let ps = block(Kind::PowerShell, &ps_exe, None);
         assert!(ps.contains(r"& 'C:\Users\O''Neil\tui-clock.exe' shell"));
         assert!(!ps.contains("$env:Path"));
-        let fish = block(Kind::Fish, exe, None);
+        let fish = block(Kind::Fish, &exe, None);
         assert!(fish.contains(r"'/home/o\'neil/my bin/tui-clock' shell; and exit"));
+    }
+
+    #[test]
+    fn posix_block_reads_well() {
+        assert_eq!(
+            block(Kind::Posix, &Program::OnPath, None),
+            "# >>> tui-clock >>>\n\
+             # Added by `tui-clock install`. Remove it with `tui-clock uninstall`.\n\
+             case $- in *i*)\n  \
+               if [ -z \"$TUI_CLOCK_SHELL\" ] && [ -t 0 ] && [ -t 1 ] && command -v tui-clock >/dev/null 2>&1; then\n    \
+                 tui-clock shell && exit\n  \
+               fi ;;\n\
+             esac\n\
+             # <<< tui-clock <<<"
+        );
+    }
+
+    #[test]
+    fn package_managed_programs_run_by_name() {
+        let brew = Path::new("/opt/homebrew/Cellar/tui-clock/0.1.0/bin/tui-clock");
+        let scoop = Path::new(r"C:\Users\me\scoop\apps\tui-clock\current\tui-clock.exe");
+        let cargo = Path::new("/home/me/.cargo/bin/tui-clock");
+        assert_eq!(
+            package_manager(brew, None),
+            Some("brew uninstall tui-clock")
+        );
+        assert_eq!(
+            package_manager(scoop, None),
+            Some("scoop uninstall tui-clock")
+        );
+        assert_eq!(
+            package_manager(cargo, None),
+            Some("cargo uninstall tui-clock")
+        );
+        assert_eq!(package_manager(Path::new("/tmp/x/tui-clock"), None), None);
+        let posix = block(Kind::Posix, &Program::OnPath, None);
+        assert!(posix.contains("command -v tui-clock >/dev/null 2>&1; then"));
+        assert!(posix.contains("    tui-clock shell && exit"));
     }
 
     /// Runs each block in whichever of its shells is installed, as a script.
@@ -546,7 +646,11 @@ mod tests {
         let mut ran = 0;
         for (kind, name, shells, flags) in cases {
             let script = dir.join(name);
-            let text = block(kind, &missing, Some(&dir)) + "\necho block-done\n";
+            // Once with a full path, once by name (not on PATH here either).
+            let text = [Program::At(missing.clone()), Program::OnPath]
+                .map(|program| block(kind, &program, Some(&dir)))
+                .join("\n")
+                + "\necho block-done\n";
             fs::write(&script, text).unwrap();
             for shell in shells {
                 let Ok(out) = Command::new(shell).args(&flags).arg(&script).output() else {
