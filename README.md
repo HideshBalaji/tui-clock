@@ -52,8 +52,12 @@ tui-clock uninstall
 
 1. Bump `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and commit.
 2. Tag and push: `git tag v0.1.0` then `git push origin main v0.1.0`.
-3. The [release workflow](.github/workflows/release.yml) builds for every platform, publishes a GitHub Release, and commits the updated Homebrew formula (`Formula/`) and Scoop manifest (`bucket/`) to `main`.
-4. Publish to crates.io: `cargo publish`. You'll need to log in once with `cargo login` first.
+3. The [release workflow](.github/workflows/release.yml) does the rest:
+   - builds for every platform and publishes a GitHub Release;
+   - commits the updated Homebrew formula (`Formula/`) and Scoop manifest (`bucket/`) to `main`;
+   - publishes the crate to crates.io through [trusted publishing](https://crates.io/docs/trusted-publishing), so no crates.io token is stored anywhere.
+
+Trusted publishing is set up once on crates.io, under tui-clock's Settings → Trusted Publishing. It trusts repository `HideshBalaji/tui-clock` with workflow `release.yml`.
 
 ## Use
 
