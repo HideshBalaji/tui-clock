@@ -1,0 +1,25 @@
+{
+    "version": "0.1.0",
+    "description": "Customizable terminal clock that can sit in the corner of every terminal",
+    "homepage": "https://github.com/HideshBalaji/tui-clock",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/HideshBalaji/tui-clock/releases/download/v0.1.0/tui-clock-v0.1.0-x86_64-pc-windows-msvc.zip",
+            "hash": "772187684495209ead5fa7aefef9b17927b4ccdc0426849cb64c220bd90d0757"
+        }
+    },
+    "bin": "tui-clock.exe",
+    "notes": [
+        "Run `tui-clock install` to show the clock in every new terminal.",
+        "Before `scoop uninstall tui-clock`, run `tui-clock uninstall` to take it out of your PowerShell profile."
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/HideshBalaji/tui-clock/releases/download/v$version/tui-clock-v$version-x86_64-pc-windows-msvc.zip"
+            }
+        }
+    }
+}
